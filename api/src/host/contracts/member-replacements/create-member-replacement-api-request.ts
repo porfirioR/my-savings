@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, Min } from 'class-validator';
+import { IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, Max, Min } from 'class-validator';
 
 export class CreateMemberReplacementApiRequest {
   @IsUUID() outgoingMemberId: string;
@@ -12,6 +12,8 @@ export class CreateMemberReplacementApiRequest {
   @IsNumber() @Min(0) outgoingMonthlyAmount: number;
   @IsNumber() @Min(0) incomingTotalAmount: number;
   @IsNumber() @Min(1) incomingInstallments: number;
+  @IsOptional() @IsInt() @Min(1) @Max(12) incomingEndMonth?: number;
+  @IsOptional() @IsInt() @Min(2000) incomingEndYear?: number;
 
   constructor(partial?: Partial<CreateMemberReplacementApiRequest>) {
     if (partial) Object.assign(this, partial);

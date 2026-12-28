@@ -1,4 +1,6 @@
-import { Component, inject, OnInit, signal } from '@angular/core';
+import { Component, DestroyRef, inject, OnInit, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { merge, Subscription } from 'rxjs';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { FormBuilder, FormGroup, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
 import { TranslateModule } from '@ngx-translate/core';
@@ -11,12 +13,20 @@ import { RemainingLoanBalance } from '../../../ruedas/models/rueda.model';
 import { ExitMemberFormGroup, ReplacementFormGroup } from '../../../../core/forms';
 import { ToastService } from '../../../../core/services/toast.service';
 import { backendErrorToastKey } from '../../../../core/services/backend-error.util';
+import { ThousandsInputDirective } from '../../../../core/directives/thousands-input.directive';
 import { LocaleNumberPipe } from '../../../../core/pipes/locale-number.pipe';
+
+interface BuyInRow {
+  installmentNumber: number;
+  month: number;
+  year: number;
+  amount: number;
+}
 
 @Component({
   selector: 'app-member-exit-page',
   standalone: true,
-  imports: [ReactiveFormsModule, FormsModule, TranslateModule, LocaleNumberPipe, RouterLink],
+  imports: [ReactiveFormsModule, FormsModule, TranslateModule, LocaleNumberPipe, RouterLink, ThousandsInputDirective],
   template: `
     <div>
       <a [routerLink]="['..', '..']" class="inline-flex items-center gap-1.5 text-sm text-base-content/60 hover:text-base-content transition-colors mb-3">
@@ -73,8 +83,21 @@ import { LocaleNumberPipe } from '../../../../core/pipes/locale-number.pipe';
                   <tbody>
                     @for (item of breakdown(); track item.columnId) {
                       <tr>
-                        <td>{{ item.label }}</td>
-                        <td class="text-right font-mono">{{ item.amount | localeNumber }} Gs</td>
+                        <td>
+                          {{ item.label }}
+                          @if (item.months && item.monthlyAmount) {
+                            <span class="text-base-content/60">
+                              ({{ 'MEMBERS.CONTRIBUTION_MONTHS' | translate:{ amount: (item.monthlyAmount | localeNumber), count: item.months } }})
+                            </span>
+                          }
+                          @if (item.pendingMonths.length > 0) {
+                            <div class="text-base-content/60">
+                              {{ 'MEMBERS.CONTRIBUTION_PENDING' | translate:{ count: item.pendingMonths.length } }}
+                              @for (p of item.pendingMonths; track $index) {{{ 'MONTHS.' + p.month | translate }} {{ p.year }}{{ $last ? '' : ', ' }}}
+                            </div>
+                          }
+                        </td>
+                        <td class="text-right font-mono align-top">{{ item.amount | localeNumber }} Gs</td>
                       </tr>
                     }
                     <tr class="font-semibold border-t border-base-300">
@@ -88,7 +111,7 @@ import { LocaleNumberPipe } from '../../../../core/pipes/locale-number.pipe';
 
             <fieldset class="fieldset sm:w-1/2">
               <legend class="fieldset-legend">{{ 'MEMBERS.ACCUMULATED_CONTRIBUTIONS' | translate }} <span class="text-error">*</span></legend>
-              <input type="number" class="input input-bordered w-full" formControlName="accumulatedContributions"
+              <input type="text" inputmode="numeric" appThousandsInput class="input input-bordered w-full" formControlName="accumulatedContributions"
                 [class.input-error]="form.controls.accumulatedContributions.invalid && form.controls.accumulatedContributions.touched" />
               @if (form.controls.accumulatedContributions.invalid && form.controls.accumulatedContributions.touched) {
                 <span class="text-error text-xs mt-1">{{ 'VALIDATION.REQUIRED' | translate }}</span>
@@ -101,7 +124,7 @@ import { LocaleNumberPipe } from '../../../../core/pipes/locale-number.pipe';
             <fieldset class="fieldset sm:w-1/2">
               <legend class="fieldset-legend">{{ 'MEMBERS.REMAINING_LOAN_BALANCE' | translate }} <span class="text-error">*</span></legend>
               <div class="flex gap-2">
-                <input type="number" class="input input-bordered w-full" formControlName="remainingLoanBalance"
+                <input type="text" inputmode="numeric" appThousandsInput class="input input-bordered w-full" formControlName="remainingLoanBalance"
                   [class.input-error]="form.controls.remainingLoanBalance.invalid && form.controls.remainingLoanBalance.touched" />
                 <button type="button" class="btn btn-outline whitespace-nowrap" [disabled]="searchingLoanBalance()" (click)="searchRemainingLoanBalance()">
                   @if (searchingLoanBalance()) { <span class="loading loading-spinner loading-xs"></span> }
@@ -113,7 +136,7 @@ import { LocaleNumberPipe } from '../../../../core/pipes/locale-number.pipe';
               }
             </fieldset>
 
-            @if (loanBalanceDetail()) {
+            @if (loanBalanceDetail()?.totalInstallments) {
               <div class="flex justify-center mt-3">
                 <button type="button" class="btn btn-ghost btn-xs gap-1" (click)="showLoanDetail.set(!showLoanDetail())">
                   <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -125,30 +148,36 @@ import { LocaleNumberPipe } from '../../../../core/pipes/locale-number.pipe';
             }
 
             @if (loanBalanceDetail(); as detail) {
-              @if (showLoanDetail()) {
+              @if (detail.totalInstallments === 0) {
+                <p class="text-xs text-base-content/60 mt-2">{{ 'MEMBERS.LOAN_NONE' | translate }}</p>
+              } @else if (showLoanDetail()) {
                 <div class="mt-3 overflow-x-auto">
-                  @if (paidInstallmentRows().length === 0) {
-                    <p class="text-xs text-base-content/50">{{ 'MEMBERS.LOAN_NONE_PAID' | translate }}</p>
-                  } @else {
-                    <table class="table table-xs w-full">
-                      <tbody>
-                        @for (row of paidInstallmentRows(); track row.installmentNumber) {
-                          <tr>
-                            <td>{{ 'MONTHS.' + row.month | translate }} {{ row.year }} &mdash; {{ 'MEMBERS.LOAN_INSTALLMENT_LABEL' | translate }} {{ row.installmentNumber }}/{{ detail.totalInstallments }}</td>
-                            <td class="text-right font-mono">{{ row.amount | localeNumber }} Gs</td>
-                          </tr>
-                        }
-                        <tr class="font-semibold border-t border-base-300">
-                          <td>{{ 'APP.TOTAL' | translate }}</td>
-                          <td class="text-right font-mono">{{ (detail.paidInstallments * detail.installmentAmount) | localeNumber }} Gs</td>
+                  <table class="table table-xs w-full">
+                    <tbody>
+                      @for (row of detail.installments; track row.installmentNumber) {
+                        <tr [class.text-base-content/60]="row.status !== 'paid'" [class.bg-base-300/50]="row.status === 'pending'">
+                          <td>
+                            {{ 'MONTHS.' + row.month | translate }} {{ row.year }} &mdash; {{ 'MEMBERS.LOAN_INSTALLMENT_LABEL' | translate }} {{ row.installmentNumber }}/{{ detail.totalInstallments }}
+                            @if (row.status === 'pending') {
+                              <span class="badge badge-xs badge-neutral ml-2">{{ 'MEMBERS.LOAN_STATUS_PENDING' | translate }}</span>
+                            } @else if (row.status === 'remaining') {
+                              <span class="badge badge-xs badge-warning ml-2">{{ 'MEMBERS.LOAN_STATUS_REMAINING' | translate }}</span>
+                            }
+                          </td>
+                          <td class="text-right font-mono">{{ row.amount | localeNumber }} Gs</td>
                         </tr>
-                      </tbody>
-                    </table>
-                  }
+                      }
+                      <tr class="font-semibold border-t border-base-300">
+                        <td>{{ 'MEMBERS.LOAN_TOTAL_AT_EXIT' | translate }}</td>
+                        <td class="text-right font-mono">{{ ((detail.paidInstallments + detail.pendingInstallments) * detail.installmentAmount) | localeNumber }} Gs</td>
+                      </tr>
+                    </tbody>
+                  </table>
                   <p class="text-xs text-base-content/60 mt-3 text-right font-mono">
                     {{ 'MEMBERS.LOAN_REMAINING_CALC' | translate:{
                       total: detail.totalInstallments,
                       paid: detail.paidInstallments,
+                      pending: detail.pendingInstallments,
                       remaining: detail.remainingInstallments,
                       amount: (detail.installmentAmount | localeNumber),
                       result: (detail.remainingBalance | localeNumber)
@@ -169,6 +198,7 @@ import { LocaleNumberPipe } from '../../../../core/pipes/locale-number.pipe';
           @if (replaceEnabled) {
             <p class="text-xs text-base-content/50 mb-3">{{ 'MEMBERS.REPLACE_HINT' | translate }}</p>
             <form [formGroup]="replacementForm">
+              @if (hasInstallmentsAfterExit()) {
               <p class="text-xs font-semibold uppercase text-base-content/40 mb-2">{{ 'MEMBERS.OUTGOING_SECTION' | translate }}</p>
               <fieldset class="fieldset mb-4 sm:w-1/2">
                 <legend class="fieldset-legend">{{ 'MEMBERS.OUTGOING_MONTHLY_AMOUNT' | translate }}</legend>
@@ -182,6 +212,7 @@ import { LocaleNumberPipe } from '../../../../core/pipes/locale-number.pipe';
                 </div>
                 <p class="text-xs text-base-content/40 mt-1">{{ 'MEMBERS.OUTGOING_MONTHLY_AMOUNT_HINT' | translate }}</p>
               </fieldset>
+              }
 
               <p class="text-xs font-semibold uppercase text-base-content/40 mb-2">{{ 'MEMBERS.INCOMING_SECTION' | translate }}</p>
               <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
@@ -200,25 +231,83 @@ import { LocaleNumberPipe } from '../../../../core/pipes/locale-number.pipe';
                   <input type="text" class="input input-bordered w-full" formControlName="incomingPhone" />
                 </fieldset>
               </div>
-              <div class="grid grid-cols-2 gap-3 mb-1">
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-1">
                 <fieldset class="fieldset">
                   <legend class="fieldset-legend">{{ 'MEMBERS.INCOMING_TOTAL_AMOUNT' | translate }} <span class="text-error">*</span></legend>
-                  <input type="number" class="input input-bordered w-full" formControlName="incomingTotalAmount"
+                  <input type="text" inputmode="numeric" appThousandsInput class="input input-bordered w-full" formControlName="incomingTotalAmount"
                     [class.input-error]="replacementForm.controls.incomingTotalAmount.invalid && replacementForm.controls.incomingTotalAmount.touched" />
                 </fieldset>
                 <fieldset class="fieldset">
                   <legend class="fieldset-legend">{{ 'MEMBERS.INCOMING_INSTALLMENTS' | translate }} <span class="text-error">*</span></legend>
-                  <input type="number" class="input input-bordered w-full" formControlName="incomingInstallments"
-                    [class.input-error]="replacementForm.controls.incomingInstallments.invalid && replacementForm.controls.incomingInstallments.touched" />
+                  <input type="number" min="1" [attr.max]="maxInstallments()" class="input input-bordered w-full" formControlName="incomingInstallments"
+                    [class.input-error]="replacementForm.controls.incomingInstallments.invalid || tooManyInstallments()" />
+                  @if (tooManyInstallments()) {
+                    <span class="text-error text-xs mt-1">{{ 'MEMBERS.INCOMING_INSTALLMENTS_MAX' | translate:{ max: maxInstallments() } }} {{ 'MONTHS.' + monthOf(firstAllowedPeriod()) | translate }} {{ yearOf(firstAllowedPeriod()) }}.</span>
+                  }
+                </fieldset>
+                <fieldset class="fieldset">
+                  <legend class="fieldset-legend">{{ 'MEMBERS.INCOMING_LAST_INSTALLMENT' | translate }}</legend>
+                  <select class="select select-bordered w-full" formControlName="incomingEndPeriod">
+                    @for (period of endPeriodOptions(); track period) {
+                      <option [ngValue]="period">
+                        {{ 'MONTHS.' + monthOf(period) | translate }} {{ yearOf(period) }}{{ period === exitPeriod() ? ' (' + ('MEMBERS.EXIT_MONTH' | translate) + ')' : '' }}
+                      </option>
+                    }
+                  </select>
                 </fieldset>
               </div>
-              <p class="text-xs text-base-content/40 mb-1">{{ 'MEMBERS.INCOMING_INSTALLMENTS_HINT' | translate }}</p>
-              @if (incomingMonthlyPreview() > 0) {
-                <p class="text-xs font-medium text-success mb-3">{{ 'MEMBERS.INCOMING_MONTHLY_PREVIEW' | translate:{ amount: (incomingMonthlyPreview() | localeNumber) } }}</p>
+              <p class="text-xs text-base-content/60">
+                {{ 'MEMBERS.INCOMING_TOTAL_CALC' | translate:{
+                  contributions: (form.controls.accumulatedContributions.value | localeNumber),
+                  loan: (form.controls.remainingLoanBalance.value | localeNumber),
+                  result: (suggestedIncomingTotal() | localeNumber)
+                } }}
+                @if (replacementForm.controls.incomingTotalAmount.value !== suggestedIncomingTotal()) {
+                  <button type="button" class="btn btn-ghost btn-xs" (click)="useSuggestedTotal()">{{ 'MEMBERS.INCOMING_USE_SUGGESTED' | translate }}</button>
+                }
+              </p>
+
+              @if (buyInRows().length > 0) {
+                <div class="mt-4 overflow-x-auto">
+                  <table class="table table-sm w-full">
+                    <thead>
+                      <tr class="text-base-content/60">
+                        <th>{{ 'MEMBERS.LOAN_INSTALLMENT_LABEL' | translate }}</th>
+                        <th>{{ 'PAYMENTS.MONTH' | translate }}</th>
+                        <th class="text-right">{{ 'MEMBERS.INCOMING_PAYS' | translate }}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (row of buyInRows(); track row.installmentNumber) {
+                        <tr>
+                          <td>{{ row.installmentNumber }}/{{ buyInRows().length }}</td>
+                          <td>{{ 'MONTHS.' + row.month | translate }} {{ row.year }}</td>
+                          <td class="text-right font-mono">{{ row.amount | localeNumber }} Gs</td>
+                        </tr>
+                      }
+                      <tr class="font-semibold border-t border-base-300">
+                        <td colspan="2">{{ 'APP.TOTAL' | translate }}</td>
+                        <td class="text-right font-mono">{{ replacementForm.controls.incomingTotalAmount.value | localeNumber }} Gs</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
               }
             </form>
           }
         </div>
+
+      @if (form.valid) {
+        <p class="text-sm mb-5">
+          @if (settlement() > 0) {
+            {{ 'MEMBERS.SETTLEMENT_RECEIVES' | translate:{ amount: (settlement() | localeNumber) } }}
+          } @else if (settlement() < 0) {
+            {{ 'MEMBERS.SETTLEMENT_PAYS' | translate:{ amount: (-settlement() | localeNumber) } }}
+          } @else {
+            {{ 'MEMBERS.SETTLEMENT_ZERO' | translate }}
+          }
+        </p>
+      }
 
       @if (errorMsg()) {
         <div class="alert alert-error mb-5">
@@ -228,7 +317,7 @@ import { LocaleNumberPipe } from '../../../../core/pipes/locale-number.pipe';
 
       <div class="flex justify-end gap-2">
         <a [routerLink]="['..', '..']" class="btn btn-ghost">{{ 'APP.CANCEL' | translate }}</a>
-        <button class="btn btn-primary" [disabled]="form.invalid || (replaceEnabled && replacementForm.invalid) || saving()" (click)="processExit()">
+        <button class="btn btn-primary" [disabled]="!canConfirm()" (click)="processExit()">
           @if (saving()) { <span class="loading loading-spinner loading-xs"></span> }
           {{ 'APP.CONFIRM' | translate }}
         </button>
@@ -245,6 +334,10 @@ export class MemberExitPageComponent implements OnInit {
   private readonly ruedasService = inject(RuedasService);
   private readonly fb = inject(FormBuilder);
   private readonly toast = inject(ToastService);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly currentPeriod = new Date().getFullYear() * 12 + new Date().getMonth();
+  private contributionsRequest?: Subscription;
+  private loanRequest?: Subscription;
 
   groupId = '';
   memberId = '';
@@ -254,10 +347,10 @@ export class MemberExitPageComponent implements OnInit {
   outgoingAmountLoading = signal(false);
   searchingContributions = signal(false);
   breakdown = signal<AccumulatedContributionBreakdownItem[] | null>(null);
-  showBreakdown = signal(false);
+  showBreakdown = signal(true);
   searchingLoanBalance = signal(false);
   loanBalanceDetail = signal<RemainingLoanBalance | null>(null);
-  showLoanDetail = signal(false);
+  showLoanDetail = signal(true);
   replaceEnabled = true;
   months = Array.from({ length: 12 }, (_, i) => i + 1);
 
@@ -274,12 +367,93 @@ export class MemberExitPageComponent implements OnInit {
     incomingPhone: [''],
     outgoingMonthlyAmount: [{ value: 0, disabled: true }],
     incomingTotalAmount: [0, [Validators.required, Validators.min(0)]],
-    incomingInstallments: [1, [Validators.required, Validators.min(1)]],
+    incomingInstallments: [1, [Validators.required, Validators.min(1), Validators.pattern(/^\d+$/)]],
+    incomingEndPeriod: [new Date().getFullYear() * 12 + new Date().getMonth(), Validators.required],
   });
 
   memberName(): string {
     const m = this.service.members().find((m) => m.id === this.memberId);
     return m ? `${m.firstName} ${m.lastName}` : '';
+  }
+
+  monthOf(period: number): number {
+    return (period % 12) + 1;
+  }
+
+  yearOf(period: number): number {
+    return Math.floor(period / 12);
+  }
+
+  exitPeriod(): number {
+    const { leftMonth, leftYear } = this.form.getRawValue();
+    return leftYear * 12 + leftMonth - 1;
+  }
+
+  /**
+   * Registered ahead of time, the buy-in can start this month at the earliest.
+   * Registered once the exit month arrived, earlier months are allowed too, to
+   * record what the incoming member already paid in parallel.
+   */
+  firstAllowedPeriod(): number {
+    const exit = this.exitPeriod();
+    return exit > this.currentPeriod ? this.currentPeriod : exit - 11;
+  }
+
+  /** From the first allowed month up to a year after the exit, for buy-ins that go on afterwards. */
+  endPeriodOptions(): number[] {
+    if (this.form.controls.leftYear.invalid) return [];
+    const first = Math.min(this.currentPeriod, this.exitPeriod());
+    return Array.from({ length: this.exitPeriod() + 12 - first + 1 }, (_, i) => first + i);
+  }
+
+  maxInstallments(): number {
+    return this.replacementForm.controls.incomingEndPeriod.value - this.firstAllowedPeriod() + 1;
+  }
+
+  tooManyInstallments(): boolean {
+    return this.replacementForm.controls.incomingInstallments.value > this.maxInstallments();
+  }
+
+  hasInstallmentsAfterExit(): boolean {
+    return this.replacementForm.controls.incomingEndPeriod.value > this.exitPeriod();
+  }
+
+  /** Positive: the member receives it from the caja. Negative: the member owes it. */
+  settlement(): number {
+    const { accumulatedContributions, remainingLoanBalance } = this.form.getRawValue();
+    return (accumulatedContributions ?? 0) - (remainingLoanBalance ?? 0);
+  }
+
+  /** The incoming member covers what the outgoing member is given back. */
+  suggestedIncomingTotal(): number {
+    return Math.max(0, this.settlement());
+  }
+
+  useSuggestedTotal(): void {
+    const control = this.replacementForm.controls.incomingTotalAmount;
+    control.setValue(this.suggestedIncomingTotal());
+    control.markAsPristine();
+  }
+
+  /** Same split the backend saves: equal parts, with the rounding difference on the last one. */
+  buyInRows(): BuyInRow[] {
+    const { incomingTotalAmount: total, incomingInstallments: count, incomingEndPeriod: end } = this.replacementForm.getRawValue();
+    if (!total || this.replacementForm.controls.incomingInstallments.invalid || this.tooManyInstallments()) return [];
+    const base = Math.floor(total / count);
+    return Array.from({ length: count }, (_, i) => {
+      const period = end - count + 1 + i;
+      return {
+        installmentNumber: i + 1,
+        month: this.monthOf(period),
+        year: this.yearOf(period),
+        amount: i === count - 1 ? total - base * (count - 1) : base,
+      };
+    });
+  }
+
+  canConfirm(): boolean {
+    if (this.form.invalid || this.saving() || this.searchingContributions() || this.searchingLoanBalance()) return false;
+    return !this.replaceEnabled || (this.replacementForm.valid && !this.tooManyInstallments());
   }
 
   breakdownTotal(): number {
@@ -293,18 +467,38 @@ export class MemberExitPageComponent implements OnInit {
       this.service.loadByGroup(this.groupId);
     }
     this.onReplaceToggle(this.replaceEnabled);
+
+    const { leftMonth, leftYear, accumulatedContributions, remainingLoanBalance } = this.form.controls;
+    // The suggested total follows the two amounts above until it is edited by hand
+    merge(accumulatedContributions.valueChanges, remainingLoanBalance.valueChanges)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => {
+        if (this.replacementForm.controls.incomingTotalAmount.pristine) this.useSuggestedTotal();
+      });
+    merge(leftMonth.valueChanges, leftYear.valueChanges)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.recalculate());
+    this.recalculate();
+  }
+
+  /** Everything depends on the exit month, so it is recalculated whenever that changes. */
+  private recalculate(): void {
+    if (this.form.controls.leftMonth.invalid || this.form.controls.leftYear.invalid) return;
+    this.replacementForm.controls.incomingEndPeriod.setValue(this.exitPeriod());
+    this.searchAccumulated();
+    this.searchRemainingLoanBalance();
   }
 
   searchAccumulated(): void {
     if (this.form.controls.leftMonth.invalid || this.form.controls.leftYear.invalid) return;
     const { leftMonth, leftYear } = this.form.getRawValue();
     this.searchingContributions.set(true);
-    this.contributionsService.getAccumulated(this.groupId, this.memberId, leftMonth, leftYear).subscribe({
+    this.contributionsRequest?.unsubscribe();
+    this.contributionsRequest = this.contributionsService.getAccumulated(this.groupId, this.memberId, leftMonth, leftYear).subscribe({
       next: (result) => {
         this.searchingContributions.set(false);
         this.form.controls.accumulatedContributions.setValue(result.total);
         this.breakdown.set(result.breakdown);
-        this.showBreakdown.set(false);
       },
       error: (err) => {
         this.searchingContributions.set(false);
@@ -317,40 +511,18 @@ export class MemberExitPageComponent implements OnInit {
     if (this.form.controls.leftMonth.invalid || this.form.controls.leftYear.invalid) return;
     const { leftMonth, leftYear } = this.form.getRawValue();
     this.searchingLoanBalance.set(true);
-    this.ruedasService.getRemainingLoanBalance(this.groupId, this.memberId, leftMonth, leftYear).subscribe({
+    this.loanRequest?.unsubscribe();
+    this.loanRequest = this.ruedasService.getRemainingLoanBalance(this.groupId, this.memberId, leftMonth, leftYear).subscribe({
       next: (result) => {
         this.searchingLoanBalance.set(false);
         this.form.controls.remainingLoanBalance.setValue(result.remainingBalance);
         this.loanBalanceDetail.set(result);
-        this.showLoanDetail.set(false);
       },
       error: (err) => {
         this.searchingLoanBalance.set(false);
         this.errorMsg.set(backendErrorToastKey(err, 'MEMBERS.SEARCH_LOAN_BALANCE_ERROR'));
       },
     });
-  }
-
-  paidInstallmentRows(): { month: number; year: number; installmentNumber: number; amount: number }[] {
-    const detail = this.loanBalanceDetail();
-    if (!detail || !detail.startMonth || !detail.startYear || detail.paidInstallments <= 0) return [];
-
-    const rows: { month: number; year: number; installmentNumber: number; amount: number }[] = [];
-    for (let i = 0; i < detail.paidInstallments; i++) {
-      const offset = (detail.startMonth - 1) + i;
-      rows.push({
-        month: (offset % 12) + 1,
-        year: detail.startYear + Math.floor(offset / 12),
-        installmentNumber: i + 1,
-        amount: detail.installmentAmount,
-      });
-    }
-    return rows;
-  }
-
-  incomingMonthlyPreview(): number {
-    const { incomingTotalAmount, incomingInstallments } = this.replacementForm.getRawValue();
-    return incomingInstallments > 0 ? Math.round(incomingTotalAmount / incomingInstallments) : 0;
   }
 
   onReplaceToggle(enabled: boolean): void {
@@ -369,14 +541,17 @@ export class MemberExitPageComponent implements OnInit {
   }
 
   processExit(): void {
-    if (this.form.invalid || (this.replaceEnabled && this.replacementForm.invalid)) return;
+    if (!this.canConfirm()) return;
     this.errorMsg.set(null);
     this.saving.set(true);
 
     if (this.replaceEnabled) {
       const exit = this.form.getRawValue();
-      const replacement = this.replacementForm.getRawValue();
-      this.replacementsService.create(this.groupId, { outgoingMemberId: this.memberId, ...exit, ...replacement }).subscribe({
+      const { incomingEndPeriod, ...replacement } = this.replacementForm.getRawValue();
+      this.replacementsService.create(this.groupId, { outgoingMemberId: this.memberId, ...exit, ...replacement,
+        incomingEndMonth: this.monthOf(incomingEndPeriod),
+        incomingEndYear: this.yearOf(incomingEndPeriod),
+      }).subscribe({
         next: () => {
           this.saving.set(false);
           this.toast.success('TOAST.MEMBER_REPLACEMENT_CREATED');

@@ -5,6 +5,7 @@ import { TranslateModule, TranslateService } from '@ngx-translate/core';
 import { CashBoxService } from '../../services/cash-box.service';
 import { CashMovement } from '../../models/cash-box.model';
 import { AddMovementDialogComponent } from '../add-movement-dialog/add-movement-dialog.component';
+import { CurrentMonthSummaryComponent } from '../current-month-summary/current-month-summary.component';
 import { ToastService } from '../../../../core/services/toast.service';
 import { RuedasService } from '../../../ruedas/services/ruedas.service';
 import { Rueda } from '../../../ruedas/models/rueda.model';
@@ -13,7 +14,7 @@ import { RuedaLabelPipe } from '../../../ruedas/pipes/rueda-label.pipe';
 @Component({
   selector: 'app-cash-box',
   standalone: true,
-  imports: [DecimalPipe, TranslateModule, AddMovementDialogComponent],
+  imports: [DecimalPipe, TranslateModule, AddMovementDialogComponent, CurrentMonthSummaryComponent],
   template: `
     <div>
       <div class="flex items-center justify-between mb-2">
@@ -27,28 +28,43 @@ import { RuedaLabelPipe } from '../../../ruedas/pipes/rueda-label.pipe';
       </div>
       <div class="divider mt-0 mb-6"></div>
 
-      <!-- Stats -->
-      <div class="stats stats-vertical md:stats-horizontal shadow w-full mb-6">
-        <div class="stat">
-          <div class="stat-title">{{ 'CASH_BOX.TYPE_IN' | translate }}</div>
-          <div class="stat-value text-success text-xl">{{ service.balance().totalIn | number:'1.0-0' }} Gs</div>
-        </div>
-        <div class="stat">
-          <div class="stat-title">{{ 'CASH_BOX.TYPE_OUT' | translate }}</div>
-          <div class="stat-value text-error text-xl">{{ service.balance().totalOut | number:'1.0-0' }} Gs</div>
-        </div>
-        <div class="stat">
-          <div class="stat-title">{{ 'CASH_BOX.BALANCE' | translate }}</div>
-          <div class="stat-value text-xl"
-            [class.text-success]="service.balance().balance >= 0"
-            [class.text-error]="service.balance().balance < 0">
-            {{ service.balance().balance | number:'1.0-0' }} Gs
+      <!-- Current month of the active rueda -->
+      @if (service.currentMonth(); as current) {
+        <app-current-month-summary [summary]="current" [ruedaName]="currentRuedaName()" />
+      } @else if (service.currentMonthLoading()) {
+        <div class="skeleton h-80 w-full mb-6"></div>
+      } @else {
+        <!-- No month in progress: the ledger balance is the real cash -->
+        <div class="stats stats-vertical md:stats-horizontal shadow w-full mb-6">
+          <div class="stat">
+            <div class="stat-title">{{ 'CASH_BOX.TYPE_IN' | translate }}</div>
+            <div class="stat-value text-success text-xl">{{ service.balance().totalIn | number:'1.0-0' }} Gs</div>
+          </div>
+          <div class="stat">
+            <div class="stat-title">{{ 'CASH_BOX.TYPE_OUT' | translate }}</div>
+            <div class="stat-value text-error text-xl">{{ service.balance().totalOut | number:'1.0-0' }} Gs</div>
+          </div>
+          <div class="stat">
+            <div class="stat-title">{{ 'CASH_BOX.BALANCE' | translate }}</div>
+            <div class="stat-value text-xl"
+              [class.text-success]="service.balance().balance >= 0"
+              [class.text-error]="service.balance().balance < 0">
+              {{ service.balance().balance | number:'1.0-0' }} Gs
+            </div>
           </div>
         </div>
-      </div>
+      }
 
       <!-- Movements list -->
-      <h3 class="font-semibold text-base mb-3">{{ 'CASH_BOX.MOVEMENTS' | translate }}</h3>
+      <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 mb-3">
+        <h3 class="font-semibold text-base">{{ 'CASH_BOX.HISTORY' | translate }}</h3>
+        @if (service.currentMonth()) {
+          <div class="flex flex-wrap gap-x-4 text-xs text-base-content/60">
+            <span>{{ 'CASH_BOX.HISTORY_IN' | translate }}: {{ service.balance().totalIn | number:'1.0-0' }} Gs</span>
+            <span>{{ 'CASH_BOX.HISTORY_OUT' | translate }}: {{ service.balance().totalOut | number:'1.0-0' }} Gs</span>
+          </div>
+        }
+      </div>
 
       @if (service.loading()) {
         <div class="flex justify-center py-16">
@@ -64,9 +80,14 @@ import { RuedaLabelPipe } from '../../../ruedas/pipes/rueda-label.pipe';
             <div class="collapse collapse-arrow border border-base-300 rounded-lg">
               <input type="checkbox" />
               <div class="collapse-title font-medium bg-base-200">
-                <div class="flex items-center justify-between">
-                  <span>{{ groupTitle(group[0]) }}</span>
-                  <div class="flex gap-4 text-sm mr-8">
+                <div class="flex items-center justify-between gap-3">
+                  <span class="flex flex-wrap items-center gap-2">
+                    {{ groupTitle(group[0]) }}
+                    @if (isActiveRueda(group[0])) {
+                      <span class="badge badge-sm badge-primary badge-outline">{{ 'RUEDAS.STATUS_ACTIVE' | translate }}</span>
+                    }
+                  </span>
+                  <div class="flex flex-col items-end sm:flex-row sm:gap-4 text-sm whitespace-nowrap mr-4 sm:mr-8">
                     <span class="text-success">+ {{ group[1].totalIn | number:'1.0-0' }} Gs</span>
                     <span class="text-error">- {{ group[1].totalOut | number:'1.0-0' }} Gs</span>
                   </div>
@@ -190,11 +211,13 @@ export class CashBoxComponent implements OnInit {
       else group.totalOut += m.amount;
     }
 
-    return Array.from(groups.entries()).sort((a, b) => {
-      const aNum = parseInt(a[0].split(' ')[1]) || Infinity;
-      const bNum = parseInt(b[0].split(' ')[1]) || Infinity;
-      return bNum - aNum;
-    });
+    return Array.from(groups.entries()).sort((a, b) => this.groupRank(a[0]) - this.groupRank(b[0]));
+  });
+
+  currentRuedaName = computed(() => {
+    const current = this.service.currentMonth();
+    const rueda = this.ruedasService.ruedas().find(r => r.id === current?.ruedaId);
+    return this.ruedaLabel.transform(rueda);
   });
 
   /** Group's ruedas indexed by number, to show their custom name instead of "Rueda N". */
@@ -206,14 +229,32 @@ export class CashBoxComponent implements OnInit {
     return map;
   });
 
+  private ruedaNumberOf(key: string): number | null {
+    const match = key.match(/^Rueda (\d+)$/);
+    return match ? +match[1] : null;
+  }
+
+  isActiveRueda(key: string): boolean {
+    const num = this.ruedaNumberOf(key);
+    return num !== null && this.ruedaByNumber().get(num)?.status === 'active';
+  }
+
+  /** Active rueda first, then the other ruedas from newest to oldest, then the remaining groups. */
+  private groupRank(key: string): number {
+    if (this.isActiveRueda(key)) return -Infinity;
+    const num = this.ruedaNumberOf(key);
+    if (num !== null) return -num;
+    return ['CASH_BOX.GROUP_PARALLEL_LOANS', 'CASH_BOX.GROUP_MEMBER_CHANGES', 'CASH_BOX.GROUP_OTHERS'].indexOf(key) + 1;
+  }
+
   private ruedaLabelFor(num: number): string | null {
     const rueda = this.ruedaByNumber().get(num);
     return rueda ? this.ruedaLabel.transform(rueda) : null;
   }
 
   groupTitle(key: string): string {
-    const match = key.match(/^Rueda (\d+)$/);
-    if (match) return this.ruedaLabelFor(+match[1]) ?? key;
+    const num = this.ruedaNumberOf(key);
+    if (num !== null) return this.ruedaLabelFor(num) ?? key;
     return this.translate.instant(key);
   }
 
@@ -225,6 +266,8 @@ export class CashBoxComponent implements OnInit {
 
   ngOnInit(): void {
     this.groupId = this.route.snapshot.parent?.paramMap.get('groupId') ?? '';
+    this.service.currentMonth.set(null);
+    this.service.loadCurrentMonth(this.groupId);
     this.service.loadBalance(this.groupId);
     this.service.loadMovements(this.groupId);
     this.ruedasService.loadByGroup(this.groupId);

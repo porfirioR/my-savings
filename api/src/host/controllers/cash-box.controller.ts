@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Post, Put, Query } from '@nestjs/common';
 import { CashBoxManager } from '../../manager/services';
-import { CashBalanceModel, CashMovementModel } from '../../manager/contracts/cash-box';
+import { CashBalanceModel, CashCurrentMonthModel, CashMovementModel } from '../../manager/contracts/cash-box';
 import { CreateCashMovementApiRequest, UpdateCashMovementApiRequest } from '../contracts/cash-box';
 
 @Controller('groups/:groupId/cash-box')
@@ -10,6 +10,12 @@ export class CashBoxController {
   @Get('balance')
   getBalance(@Param('groupId') groupId: string): Promise<CashBalanceModel> {
     return this.cashBoxManager.getBalance(groupId);
+  }
+
+  /** Null when the group has no active rueda or no month was generated yet. */
+  @Get('current-month')
+  getCurrentMonth(@Param('groupId') groupId: string): Promise<CashCurrentMonthModel | null> {
+    return this.cashBoxManager.getCurrentMonth(groupId);
   }
 
   @Get('movements')

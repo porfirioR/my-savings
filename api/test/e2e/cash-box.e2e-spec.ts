@@ -1,6 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { createTestApp } from './helpers/app.helper';
-import { api, createGroup } from './helpers/api.helper';
+import { api, createGroup, createMembers, createRueda } from './helpers/api.helper';
 import { deleteTestGroup } from './helpers/cleanup.helper';
 
 describe('CashBoxController (e2e)', () => {
@@ -127,6 +127,59 @@ describe('CashBoxController (e2e)', () => {
       expect(Array.isArray(res.body)).toBe(true);
       expect(res.body.length).toBe(2);
       expect(res.body.every((m: any) => m.month === 1 && m.year === 2025)).toBe(true);
+
+      await deleteTestGroup(group.id);
+    });
+  });
+
+  describe('GET /api/groups/:groupId/cash-box/current-month', () => {
+    it('returns an empty body when there is no active rueda', async () => {
+      const res = await api(app).get(`/api/groups/${groupId}/cash-box/current-month`);
+      expect(res.status).toBe(200);
+      expect(res.body?.ruedaId).toBeUndefined();
+    });
+
+    it('counts payments as they come in and discounts the loan when the month closes', async () => {
+      const group = await createGroup(app, 'CASHBOX-CURRENT-MONTH');
+      const members = await createMembers(app, group.id, 3);
+      const rueda = await createRueda(app, group.id, members, { loanAmount: 100_000, contributionAmount: 50_000 });
+      const payments = `/api/groups/${group.id}/ruedas/${rueda.id}/payments`;
+      const current = async () => (await api(app).get(`/api/groups/${group.id}/cash-box/current-month`)).body;
+
+      await api(app).post(`/api/groups/${group.id}/cash-box/movements`, {
+        type: 'in', category: 'adjustment', amount: 30_000, month: 12, year: 2023,
+      });
+      await api(app).post(`/api/groups/${group.id}/cash-box/movements`, {
+        type: 'out', category: 'adjustment', amount: 5_000, month: 1, year: 2024,
+      });
+      const list = (await api(app).post(`${payments}/generate`, { month: 1, year: 2024 })).body as {
+        id: string; totalAmount: number;
+      }[];
+      const total = list.reduce((s, p) => s + p.totalAmount, 0);
+
+      await api(app).post(`${payments}/${list[0].id}/mark-paid`, {});
+      const collected = list[0].totalAmount;
+      const open = await current();
+      expect(open).toMatchObject({
+        month: 1, year: 2024, isClosed: false,
+        openingBalance: 30_000, otherMovementsNet: -5_000,
+        collectedAmount: collected, pendingAmount: total - collected,
+        loanAmount: 100_000,
+        cashNow: 25_000 + collected,
+        missingForLoan: Math.max(0, 75_000 - collected),
+        projectedBalance: 25_000 + total - 100_000,
+      });
+      expect(open.payments.filter((p: any) => p.isPaid)).toHaveLength(1);
+
+      await api(app).post(`${payments}/mark-all-paid`, { month: 1, year: 2024 });
+      const closed = await current();
+      const balance = (await api(app).get(`/api/groups/${group.id}/cash-box/balance`)).body.balance;
+      expect(closed).toMatchObject({
+        isClosed: true, pendingAmount: 0, missingForLoan: 0,
+        openingBalance: 30_000, otherMovementsNet: -5_000,
+      });
+      expect(closed.cashNow).toBe(balance);
+      expect(closed.projectedBalance).toBe(open.projectedBalance);
 
       await deleteTestGroup(group.id);
     });

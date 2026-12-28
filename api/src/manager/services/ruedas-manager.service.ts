@@ -1,8 +1,8 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { PaymentsAccess, RuedasAccess } from '../../access/data/services';
 import { RuedaAccessModel, RuedaSlotAccessModel } from '../../access/contracts/ruedas';
-import { calculateInstallment, toReferenceUuid } from '../../utility/helpers';
-import { CreateRuedaRequest, RemainingLoanBalanceModel, RuedaModel, RuedaSlotModel, RuedaTimelineMonth, RuedaTimelinePayment, UpdateRuedaRequest } from '../contracts/ruedas';
+import { calculateInstallment, findOutgoingPayer, fromPeriod, toPeriod, toReferenceUuid } from '../../utility/helpers';
+import { CreateRuedaRequest, LoanInstallmentModel, RemainingLoanBalanceModel, RuedaModel, RuedaSlotModel, RuedaTimelineMonth, RuedaTimelinePayment, UpdateRuedaRequest } from '../contracts/ruedas';
 import { RuedaMonthlyPaymentEntity } from '../../access/data/entities';
 import { CashBoxManager } from './cash-box-manager.service';
 import { ContributionsManager } from './contributions-manager.service';
@@ -231,10 +231,11 @@ export class RuedasManager {
 
     // Load all monthly payment records for this rueda to check paid status
     const monthlyPayments = await this.ruedasAccess.findMonthlyPaymentsByRueda(id);
-    // Index payments by memberId+month+year for O(1) lookup
+    const handovers = await this.ruedasAccess.findSlotHandovers(id);
+    // Index payments by slot+month+year: a slot can change hands mid-rueda
     const paymentIndex = new Map<string, RuedaMonthlyPaymentEntity>();
     for (const p of monthlyPayments) {
-      paymentIndex.set(`${p.member_id}:${p.month}:${p.year}`, p);
+      paymentIndex.set(`${p.installment_number}:${p.month}:${p.year}`, p);
     }
 
     const timeline: RuedaTimelineMonth[] = [];
@@ -247,7 +248,12 @@ export class RuedasManager {
       let totalCollected = 0;
 
       for (const slot of slots) {
-        const paymentKey = `${slot.memberId}:${disbursedSlot.loanMonth}:${disbursedSlot.loanYear}`;
+        const paymentKey = `${slot.position}:${disbursedSlot.loanMonth}:${disbursedSlot.loanYear}`;
+        const outgoing = findOutgoingPayer(handovers, slot.position, disbursedSlot.loanMonth, disbursedSlot.loanYear);
+        const payer = {
+          memberId: outgoing?.memberId ?? slot.memberId,
+          memberName: outgoing?.memberName ?? slot.memberName ?? '',
+        };
         const paymentRecord = paymentIndex.get(paymentKey);
         const isPaid = paymentRecord?.is_paid ?? false;
         const hasPaymentRecord = !!paymentRecord;
@@ -258,8 +264,7 @@ export class RuedasManager {
           const amount = slot.installmentAmount + rueda.contributionAmount;
           payments.push({
             slotPosition: slot.position,
-            memberId: slot.memberId,
-            memberName: slot.memberName ?? '',
+            ...payer,
             paymentType: 'current_rueda',
             amount,
             cuotaNumber,
@@ -275,8 +280,7 @@ export class RuedasManager {
             // New rueda: no previous loan → contribution only (receiver included)
             payments.push({
               slotPosition: slot.position,
-              memberId: slot.memberId,
-              memberName: slot.memberName ?? '',
+              ...payer,
               paymentType: 'contribution_only',
               amount: rueda.contributionAmount,
               cuotaNumber: 0,
@@ -291,8 +295,7 @@ export class RuedasManager {
             const amount = prevInstallment + rueda.contributionAmount;
             payments.push({
               slotPosition: slot.position,
-              memberId: slot.memberId,
-              memberName: slot.memberName ?? '',
+              ...payer,
               paymentType: 'previous_rueda',
               amount,
               cuotaNumber,
@@ -332,7 +335,7 @@ export class RuedasManager {
       for (const slot of slots) {
         const cuotaNumber = slots.length + 1 - slot.position;
         const amount = slot.installmentAmount; // contribution unknown for next rueda
-        const paymentKey = `${slot.memberId}:${nextMonth}:${nextYear}`;
+        const paymentKey = `${slot.position}:${nextMonth}:${nextYear}`;
         const paymentRecord = paymentIndex.get(paymentKey);
 
         payments.push({
@@ -375,62 +378,72 @@ export class RuedasManager {
   }
 
   /**
-   * Remaining loan balance for a member up to and including a given
-   * month/year cutoff - used to preview "Saldo préstamo restante" while
-   * processing an exit, before it's actually recorded. Looks at the rueda
-   * where the member actually received their disbursement: if the current
-   * active rueda is 'continua' and the member hasn't reached their own slot
-   * yet, that's the previous rueda in the chain, not the current one. Only
-   * the installment portion counts here, never the contribution.
+   * Loan installments of a member seen from a given exit month: which are
+   * paid, which are still due up to that month (the member keeps paying until
+   * they leave) and which fall after it. Only the last ones are the remaining
+   * balance. Installments are placed by calendar rather than by counting
+   * payment rows, because old ruedas have missing rows and rows that belong to
+   * an even older loan. Only the installment counts here, never the
+   * contribution.
    */
   async calculateRemainingLoanBalance(groupId: string, memberId: string, month: number, year: number): Promise<RemainingLoanBalanceModel> {
-    const empty = new RemainingLoanBalanceModel(0, 0, 0, 0, 0);
+    const empty = new RemainingLoanBalanceModel(0, 0, 0, 0, 0, 0);
 
     const activeSlot = await this.ruedasAccess.findActiveSlotByMember(groupId, memberId);
     if (!activeSlot) return empty;
 
-    const currentRueda = await this.ruedasAccess.findById(activeSlot.ruedaId);
-    let sourceRueda = currentRueda;
+    const [rueda, payments] = await Promise.all([
+      this.ruedasAccess.findById(activeSlot.ruedaId),
+      this.ruedasAccess.findMonthlyPaymentsByRueda(activeSlot.ruedaId),
+    ]);
+    const slot = rueda.slots?.find((s) => s.memberId === memberId);
+    if (!slot) return empty;
 
-    if (currentRueda.type === 'continua' && currentRueda.previousRuedaId) {
-      const prevRueda = await this.ruedasAccess.findById(currentRueda.previousRuedaId);
-      if (prevRueda.slots?.some((s) => s.memberId === memberId)) {
-        sourceRueda = prevRueda;
-      }
+    const exit = toPeriod(month, year);
+    const loanPeriod = toPeriod(slot.loanMonth, slot.loanYear);
+    const isNew = rueda.type === 'new';
+    // Leaving in the month of their own turn means leaving without the new loan.
+    const tookCurrentLoan = isNew ? exit >= loanPeriod : exit > loanPeriod;
+    if (isNew && !tookCurrentLoan) return empty;
+
+    let installmentAmount: number;
+    let totalInstallments = rueda.slots?.length ?? 0;
+    let first: number;
+    if (tookCurrentLoan) {
+      installmentAmount = Number(slot.installmentAmount);
+      first = isNew ? loanPeriod : loanPeriod + 1;
+    } else {
+      // Still paying the previous rueda's loan, whose last installment falls
+      // in the month of their turn in the current one.
+      const previous = rueda.previousRuedaId ? await this.ruedasAccess.findById(rueda.previousRuedaId) : null;
+      installmentAmount = Number(slot.previousLoanAmount ?? slot.installmentAmount);
+      totalInstallments = previous?.slots?.length || totalInstallments;
+      first = loanPeriod - totalInstallments + 1;
     }
 
-    const memberSlot = sourceRueda.slots?.find((s) => s.memberId === memberId);
-    if (!memberSlot) return empty;
-
-    const installmentAmount = memberSlot.installmentAmount;
-    const totalInstallments = sourceRueda.slots?.length ?? 0;
-
-    const relevantRuedas = sourceRueda.id === currentRueda.id ? [currentRueda] : [sourceRueda, currentRueda];
-    const paidInstallments = await this.paymentsAccess.countPaidInstallmentsUpTo(
-      memberId,
-      relevantRuedas.map((r) => ({ ruedaId: r.id, assumeFullyPaid: r.status === 'completed' })),
-      month,
-      year,
+    const ruedaStart = toPeriod(rueda.startMonth, rueda.startYear);
+    const paidPeriods = new Set(
+      payments.filter((p) => p.installment_number === slot.position && p.is_paid).map((p) => toPeriod(p.month, p.year)),
     );
-    const remainingInstallments = Math.max(0, totalInstallments - paidInstallments);
-    const remainingBalance = remainingInstallments * installmentAmount;
 
-    // Cuota 1 falls the month after the member received their disbursement.
-    const startOffset = memberSlot.loanMonth;
-    const startMonth = (startOffset % 12) + 1;
-    const startYear = memberSlot.loanYear + Math.floor(startOffset / 12);
-
-    let paidThroughMonth: number | null = null;
-    let paidThroughYear: number | null = null;
-    if (paidInstallments > 0) {
-      const paidThroughOffset = (startMonth - 1) + (paidInstallments - 1);
-      paidThroughMonth = (paidThroughOffset % 12) + 1;
-      paidThroughYear = startYear + Math.floor(paidThroughOffset / 12);
-    }
+    const installments = Array.from({ length: totalInstallments }, (_, i) => {
+      const period = first + i;
+      // Months before the active rueda belong to an already completed one.
+      const isPaid = period < ruedaStart || paidPeriods.has(period);
+      const status = isPaid ? 'paid' : period <= exit ? 'pending' : 'remaining';
+      const date = fromPeriod(period);
+      return new LoanInstallmentModel(i + 1, date.month, date.year, installmentAmount, status);
+    });
+    const count = (status: LoanInstallmentModel['status']) => installments.filter((i) => i.status === status).length;
 
     return new RemainingLoanBalanceModel(
-      remainingBalance, installmentAmount, totalInstallments, paidInstallments, remainingInstallments,
-      startMonth, startYear, paidThroughMonth, paidThroughYear,
+      count('remaining') * installmentAmount,
+      installmentAmount,
+      totalInstallments,
+      count('paid'),
+      count('pending'),
+      count('remaining'),
+      installments,
     );
   }
 }

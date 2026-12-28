@@ -13,7 +13,7 @@ import { CreateCashMovementRequest } from '../contracts/cash-box';
 import { MembersManager } from './members-manager.service';
 import { CashBoxManager } from './cash-box-manager.service';
 import { ContributionsManager } from './contributions-manager.service';
-import { toReferenceUuid } from '../../utility/helpers';
+import { fromPeriod, toPeriod, toReferenceUuid } from '../../utility/helpers';
 
 @Injectable()
 export class MemberReplacementsManager {
@@ -75,10 +75,9 @@ export class MemberReplacementsManager {
       req.remainingLoanBalance,
     );
 
-    // First calendar month after the exit
-    const startOffset = req.leftMonth;
-    const startMonth = (startOffset % 12) + 1;
-    const startYear = req.leftYear + Math.floor(startOffset / 12);
+    // The incoming member takes over the slot's own payments the month after the exit
+    const exitPeriod = toPeriod(req.leftMonth, req.leftYear);
+    const { month: startMonth, year: startYear } = fromPeriod(exitPeriod + 1);
 
     const incomingMember = await this.membersAccess.create(
       new CreateMemberAccessRequest(
@@ -121,18 +120,28 @@ export class MemberReplacementsManager {
       req.leftYear,
     );
 
+    // The buy-in is laid out backwards from its last month, so it can run
+    // before the exit, in parallel with the outgoing member's own payments.
+    // Without an explicit last month it starts right after the exit.
+    const lastPeriod = req.incomingEndMonth && req.incomingEndYear
+      ? toPeriod(req.incomingEndMonth, req.incomingEndYear)
+      : exitPeriod + req.incomingInstallments;
+    const firstPeriod = lastPeriod - req.incomingInstallments + 1;
+
     const base = Math.floor(req.incomingTotalAmount / req.incomingInstallments);
     const remainder = req.incomingTotalAmount - base * req.incomingInstallments;
     const scheduleRows: CreateMemberReplacementScheduleAccessRequest[] = [];
     for (let i = 0; i < req.incomingInstallments; i++) {
-      const offset = (startMonth - 1) + i;
-      const month = (offset % 12) + 1;
-      const year = startYear + Math.floor(offset / 12);
+      const period = firstPeriod + i;
+      const { month, year } = fromPeriod(period);
       const installmentNumber = i + 1;
       const incomingAmount = base + (installmentNumber === req.incomingInstallments ? remainder : 0);
+      // Through the exit month the outgoing member really pays the slot, so
+      // there is nothing to cancel out in the caja.
+      const outgoingAmount = period > exitPeriod ? req.outgoingMonthlyAmount : 0;
       scheduleRows.push(
         new CreateMemberReplacementScheduleAccessRequest(
-          replacement.id, month, year, installmentNumber, req.outgoingMonthlyAmount, incomingAmount,
+          replacement.id, month, year, installmentNumber, outgoingAmount, incomingAmount,
         ),
       );
     }
