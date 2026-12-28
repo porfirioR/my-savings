@@ -4,6 +4,32 @@ export interface CashBalance {
   balance: number;
 }
 
+export interface CashCurrentMonthPayment {
+  id: string;
+  memberName: string;
+  amount: number;
+  isPaid: boolean;
+  paidAt: string | null;
+}
+
+/** Live state of the active rueda's latest generated month. */
+export interface CashCurrentMonth {
+  ruedaId: string;
+  month: number;
+  year: number;
+  isClosed: boolean;
+  openingBalance: number;
+  collectedAmount: number;
+  pendingAmount: number;
+  otherMovementsNet: number;
+  loanAmount: number;
+  loanMemberName: string | null;
+  cashNow: number;
+  missingForLoan: number;
+  projectedBalance: number;
+  payments: CashCurrentMonthPayment[];
+}
+
 export interface CashMovement {
   id: string;
   groupId: string;

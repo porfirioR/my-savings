@@ -32,4 +32,6 @@ export interface ReplacementFormGroup {
   outgoingMonthlyAmount: FormControl<number>
   incomingTotalAmount: FormControl<number>
   incomingInstallments: FormControl<number>
+  /** Absolute month index (year * 12 + month - 1) of the last buy-in installment */
+  incomingEndPeriod: FormControl<number>
 }

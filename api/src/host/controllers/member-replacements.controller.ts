@@ -53,6 +53,8 @@ export class MemberReplacementsController {
         body.incomingTotalAmount,
         body.incomingInstallments,
         body.incomingPhone,
+        body.incomingEndMonth,
+        body.incomingEndYear,
       ),
     );
   }

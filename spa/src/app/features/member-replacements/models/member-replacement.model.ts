@@ -44,6 +44,8 @@ export interface CreateMemberReplacementRequest {
   outgoingMonthlyAmount: number;
   incomingTotalAmount: number;
   incomingInstallments: number;
+  incomingEndMonth: number;
+  incomingEndYear: number;
 }
 
 export interface CreateMemberReplacementResult {

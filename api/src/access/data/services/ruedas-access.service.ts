@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { BaseAccessService, DbContextService } from '.';
 import { RuedaEntity, RuedaMonthlyPaymentEntity, RuedaSlotEntity } from '../entities';
 import { CreateRuedaAccessRequest, CreateRuedaSlotAccessRequest, RuedaAccessModel, RuedaSlotAccessModel, UpdateRuedaAccessRequest } from '../../../access/contracts/ruedas';
+import { SlotHandover } from '../../../utility/helpers';
 
 interface CashBalanceSuggestion {
   suggestedLoanAmount: number;
@@ -343,6 +344,26 @@ export class RuedasAccess extends BaseAccessService {
       loanMonth: row.loan_month,
       loanYear: row.loan_year,
     };
+  }
+
+  /** Members who left a slot of this rueda through a replacement, oldest first. */
+  async findSlotHandovers(ruedaId: string): Promise<SlotHandover[]> {
+    const { data, error } = await this.dbContext
+      .from('member_replacements')
+      .select('slot_position, outgoing_member_id, members!outgoing_member_id(first_name, last_name, left_month, left_year)')
+      .eq('rueda_id', ruedaId)
+      .order('created_at', { ascending: true });
+
+    if (error) throw new Error(error.message);
+    return (data as any[])
+      .filter((r) => r.members?.left_month && r.members?.left_year)
+      .map((r) => ({
+        slotPosition: r.slot_position,
+        memberId: r.outgoing_member_id,
+        memberName: `${r.members.first_name} ${r.members.last_name}`,
+        leftMonth: r.members.left_month,
+        leftYear: r.members.left_year,
+      }));
   }
 
   async reassignSlotMember(ruedaId: string, slotPosition: number, memberId: string): Promise<void> {

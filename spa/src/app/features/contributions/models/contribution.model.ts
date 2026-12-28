@@ -57,6 +57,11 @@ export interface AccumulatedContributionBreakdownItem {
   columnId: string;
   label: string;
   amount: number;
+  /** Only for the active rueda: how the amount is made up through the exit month. */
+  monthlyAmount: number | null;
+  months: number | null;
+  /** Months counted in the amount that are not paid yet. */
+  pendingMonths: { month: number; year: number }[];
 }
 
 export interface AccumulatedContributions {

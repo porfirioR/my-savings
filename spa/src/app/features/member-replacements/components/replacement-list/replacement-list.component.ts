@@ -94,7 +94,7 @@ import { LocaleNumberPipe } from '../../../../core/pipes/locale-number.pipe';
                               <td class="text-center">
                                 <input type="checkbox" class="checkbox checkbox-xs checkbox-error"
                                   [checked]="s.outgoingPaid"
-                                  [disabled]="marking() === s.id + ':outgoing'"
+                                  [disabled]="marking() === s.id + ':outgoing' || (!s.outgoingPaid && s.outgoingAmount === 0)"
                                   (change)="onMarkChange(r.id, s, 'outgoing', $event)" />
                               </td>
                               <td class="text-right">

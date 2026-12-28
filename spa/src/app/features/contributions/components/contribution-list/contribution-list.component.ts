@@ -63,6 +63,11 @@ import { backendErrorToastKey } from '../../../../core/services/backend-error.ut
                       <span class="text-xs text-base-content/40 font-normal">
                         {{ col.monthlyAmount | number:'1.0-0' }} Gs @if (col.memberCount) { &bull; {{ col.memberCount }} {{ 'CONTRIBUTIONS.MEMBERS_SHORT' | translate }} }
                       </span>
+                      @if (expected(col); as amount) {
+                        <span class="text-xs text-base-content/70 font-medium" [title]="'CONTRIBUTIONS.EXPECTED_HINT' | translate">
+                          {{ 'CONTRIBUTIONS.EXPECTED' | translate }}: {{ amount | number:'1.0-0' }} Gs
+                        </span>
+                      }
                       @if (col.type === 'manual') {
                         @if (deletingPeriodId() === col.id) {
                           <span class="flex items-center gap-1">
@@ -83,7 +88,14 @@ import { backendErrorToastKey } from '../../../../core/services/backend-error.ut
                     </div>
                   </th>
                 }
-                <th class="text-right">{{ 'CONTRIBUTIONS.TOTAL' | translate }}</th>
+                <th class="text-right whitespace-nowrap pl-6 pr-8">
+                  <div>{{ 'CONTRIBUTIONS.TOTAL' | translate }}</div>
+                  @if (expectedTotal(); as amount) {
+                    <div class="text-xs text-base-content/70 font-medium" [title]="'CONTRIBUTIONS.EXPECTED_HINT' | translate">
+                      {{ 'CONTRIBUTIONS.EXPECTED' | translate }}: {{ amount | number:'1.0-0' }} Gs
+                    </div>
+                  }
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -98,7 +110,7 @@ import { backendErrorToastKey } from '../../../../core/services/backend-error.ut
                       {{ (row.values[col.id] ?? 0) | number:'1.0-0' }}
                     </td>
                   }
-                  <td class="text-right font-semibold whitespace-nowrap">{{ row.total | number:'1.0-0' }}</td>
+                  <td class="text-right font-semibold whitespace-nowrap pl-6 pr-8">{{ row.total | number:'1.0-0' }}</td>
                 </tr>
               }
             </tbody>
@@ -141,6 +153,9 @@ export class ContributionListComponent implements OnInit {
 
   columns = () => this.service.matrix().columns;
   rows = () => this.service.matrix().rows;
+  /** What each member contributes over the whole rueda: one month per member. */
+  expected = (col: ContributionColumn) => col.monthlyAmount * (col.memberCount ?? 0);
+  expectedTotal = () => this.columns().reduce((sum, col) => sum + this.expected(col), 0);
   manualPeriodCount = () => this.columns().filter(c => c.type === 'manual').length;
 
   ngOnInit(): void {

@@ -12,5 +12,8 @@ export class CreateMemberReplacementRequest {
     public incomingTotalAmount: number,
     public incomingInstallments: number,
     public incomingPhone?: string,
+    /** Month of the last buy-in installment. Defaults to starting right after the exit. */
+    public incomingEndMonth?: number,
+    public incomingEndYear?: number,
   ) {}
 }

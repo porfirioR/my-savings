@@ -56,11 +56,17 @@ import { EditMemberDialogComponent } from '../edit-member-dialog/edit-member-dia
                   <td class="text-center">{{ m.position }}</td>
                   <td class="text-base-content/60">{{ 'MONTHS.' + m.joinedMonth | translate }} {{ m.joinedYear }}</td>
                   <td class="text-center">
-                    <span class="badge badge-sm badge-outline"
-                      [class.badge-success]="m.isActive"
-                      [class.badge-error]="!m.isActive">
-                      {{ (m.isActive ? 'MEMBERS.ACTIVE' : 'MEMBERS.INACTIVE') | translate }}
-                    </span>
+                    @if (isLeavingLater(m)) {
+                      <span class="badge badge-sm badge-warning whitespace-nowrap">
+                        {{ 'MEMBERS.LEAVES_IN' | translate }} {{ 'MONTHS.' + m.leftMonth | translate }} {{ m.leftYear }}
+                      </span>
+                    } @else {
+                      <span class="badge badge-sm badge-outline"
+                        [class.badge-success]="m.isActive"
+                        [class.badge-error]="!m.isActive">
+                        {{ (m.isActive ? 'MEMBERS.ACTIVE' : 'MEMBERS.INACTIVE') | translate }}
+                      </span>
+                    }
                   </td>
                   <td class="text-center">
                     <div class="flex items-center justify-center gap-1">
@@ -109,10 +115,19 @@ export class MemberListComponent implements OnInit {
   selectedMember = signal<Member | null>(null);
 
   sortedMembers = computed(() =>
-    [...this.service.members()].sort((a, b) =>
-      a.isActive === b.isActive ? a.position - b.position : (a.isActive ? -1 : 1)
-    )
+    [...this.service.members()].sort((a, b) => {
+      const aActive = a.isActive || this.isLeavingLater(a);
+      const bActive = b.isActive || this.isLeavingLater(b);
+      return aActive === bActive ? a.position - b.position : (aActive ? -1 : 1);
+    })
   );
+
+  /** The exit was registered in advance, so the member still takes part until that month. */
+  isLeavingLater(m: Member): boolean {
+    if (m.isActive || !m.leftMonth || !m.leftYear) return false;
+    const now = new Date();
+    return m.leftYear * 12 + m.leftMonth - 1 > now.getFullYear() * 12 + now.getMonth();
+  }
 
   ngOnInit(): void {
     this.groupId = this.route.snapshot.parent?.paramMap.get('groupId') ?? '';

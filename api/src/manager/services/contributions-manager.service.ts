@@ -12,6 +12,7 @@ import {
   UpsertManualContributionRequest,
 } from '../contracts/contributions';
 import { MemberReplacementAccessModel } from '../../access/contracts/member-replacements';
+import { fromPeriod, toPeriod } from '../../utility/helpers';
 import { CreateContributionPeriodAccessRequest, UpdateContributionPeriodAccessRequest, UpsertManualContributionAccessRequest } from '../../access/contracts/contributions';
 
 @Injectable()
@@ -103,7 +104,9 @@ export class ContributionsManager {
    * rueda's own monthly rate (what they'd owe as a regular member for that
    * month), and whatever's left over "buys into" the group's history, filling
    * the most recently completed rueda first, then manual periods from most
-   * recent to oldest, until the surplus runs out.
+   * recent to oldest, until the surplus runs out. Anything beyond the whole
+   * history goes back to the current rueda: it pays for the months the
+   * outgoing member had already contributed there.
    */
   private distributeReplacementPayments(
     schedule: { incomingPaid: boolean; incomingAmount: number }[],
@@ -132,8 +135,29 @@ export class ContributionsManager {
       result.set(bucket.id, applied);
       surplus -= applied;
     }
+    if (surplus > 0) result.set(currentColumn.id, currentBucket + surplus);
 
     return result;
+  }
+
+  /**
+   * What an incoming member's buy-in contributes, plus the months whose rueda
+   * payment must not be counted on top of it. In months with an outgoing
+   * amount in the schedule, the list payment is only nominal: the caja cancels
+   * it out, and the contribution really comes in through the buy-in.
+   */
+  private async getIncomingRuedaCredit(
+    replacement: MemberReplacementAccessModel,
+    currentColumn: ContributionColumnModel,
+    columns: ContributionColumnModel[],
+  ): Promise<{ buckets: Map<string, number>; offsetPeriods: Set<number> }> {
+    const schedule = await this.memberReplacementsAccess.findScheduleByReplacement(replacement.id);
+    return {
+      buckets: this.distributeReplacementPayments(schedule, currentColumn, columns),
+      offsetPeriods: new Set(
+        schedule.filter((s) => Number(s.outgoingAmount) > 0).map((s) => toPeriod(s.month, s.year)),
+      ),
+    };
   }
 
   /** Called once a member replacement's last installment is paid and the slot hands over. Freezes the buy-in distribution. */
@@ -166,8 +190,10 @@ export class ContributionsManager {
    * Accumulated contributions for a member up to and including a given
    * month/year - used to preview "Aportes acumulados" while processing an
    * exit, before it's actually recorded. Manual periods and completed ruedas
-   * use their already-settled total (they predate the cutoff by definition);
-   * only the active rueda is recomputed fresh, capped at the given cutoff.
+   * use their already-settled total (they predate the cutoff by definition).
+   * The active rueda counts every month through the cutoff: the member keeps
+   * paying until they leave, so months not paid yet are included and reported
+   * as pending.
    */
   async calculateAccumulatedUpTo(groupId: string, memberId: string, month: number, year: number): Promise<AccumulatedContributionsModel> {
     const matrix = await this.getMatrix(groupId);
@@ -177,15 +203,61 @@ export class ContributionsManager {
     let total = 0;
 
     for (const column of matrix.columns) {
-      const amount = column.type === 'manual' || column.status === 'completed'
-        ? row?.values[column.id] ?? 0
-        : await this.contributionsAccess.sumPaidContributionsUpTo(column.id, memberId, month, year);
+      const item = column.type === 'manual' || column.status === 'completed'
+        ? new AccumulatedContributionBreakdownItem(column.id, column.label, row?.values[column.id] ?? 0)
+        : await this.projectActiveRuedaContributions(groupId, column, matrix.columns, memberId, month, year);
 
-      if (amount > 0) breakdown.push(new AccumulatedContributionBreakdownItem(column.id, column.label, amount));
-      total += amount;
+      if (item.amount > 0) breakdown.push(item);
+      total += item.amount;
     }
 
     return new AccumulatedContributionsModel(total, breakdown);
+  }
+
+  private async projectActiveRuedaContributions(
+    groupId: string,
+    column: ContributionColumnModel,
+    columns: ContributionColumnModel[],
+    memberId: string,
+    month: number,
+    year: number,
+  ): Promise<AccumulatedContributionBreakdownItem> {
+    const [rueda, payments, member, replacements] = await Promise.all([
+      this.ruedasAccess.findById(column.id),
+      this.ruedasAccess.findMonthlyPaymentsByRueda(column.id),
+      this.membersAccess.findById(memberId),
+      this.memberReplacementsAccess.findByGroup(groupId),
+    ]);
+    const replacement = replacements.find((r) => r.incomingMemberId === memberId && r.ruedaId === column.id);
+    const credit = replacement ? await this.getIncomingRuedaCredit(replacement, column, columns) : null;
+    const slots = rueda.slots ?? [];
+    const paidByPeriod = new Map(
+      payments
+        .filter((p) => p.member_id === memberId && p.is_paid)
+        .map((p) => [toPeriod(p.month, p.year), Number(p.contribution_amount_due)]),
+    );
+
+    const ruedaStart = toPeriod(rueda.startMonth, rueda.startYear);
+    const first = Math.max(ruedaStart, toPeriod(member.joinedMonth, member.joinedYear));
+    const last = Math.min(toPeriod(month, year), ruedaStart + slots.length - 1);
+    const isOnRoster = slots.some((s) => s.memberId === memberId);
+
+    const monthlyAmount = Number(rueda.contributionAmount);
+    let amount = credit?.buckets.get(column.id) ?? 0;
+    const pendingMonths: { month: number; year: number }[] = [];
+    for (let period = ruedaStart; period <= last; period++) {
+      if (credit?.offsetPeriods.has(period)) continue;
+      const paid = paidByPeriod.get(period);
+      if (paid === undefined && (!isOnRoster || period < first)) continue;
+      if (paid === undefined) pendingMonths.push(fromPeriod(period));
+      amount += paid ?? monthlyAmount;
+    }
+
+    // A buy-in may not add up to whole months; then there is no "amount x months" to show
+    const isWholeMonths = monthlyAmount > 0 && amount % monthlyAmount === 0;
+    return new AccumulatedContributionBreakdownItem(
+      column.id, column.label, amount, monthlyAmount, isWholeMonths ? amount / monthlyAmount : null, pendingMonths,
+    );
   }
 
   async updateRuedaLabel(ruedaId: string, label: string): Promise<void> {
@@ -284,26 +356,39 @@ export class ContributionsManager {
       }
     }
 
-    // Members currently mid buy-in (replacement not finalized yet): show their
-    // paid installments distributed live across the columns, so the matrix
-    // fills in progressively as they check off cuotas in Reemplazos.
-    const activeReplacements = (await this.memberReplacementsAccess.findByGroup(groupId)).filter((r) => r.status === 'active');
-    for (const replacement of activeReplacements) {
+    // Members who came in through a replacement. While the buy-in is still being
+    // paid, its installments are distributed live across the columns, so the
+    // matrix fills in progressively as they are checked off in Reemplazos. Once
+    // finalized, history columns keep their stored amounts. The active rueda is
+    // always recomputed: see getIncomingRuedaCredit.
+    for (const replacement of await this.memberReplacementsAccess.findByGroup(groupId)) {
       const memberValues = valuesByMember.get(replacement.incomingMemberId);
       const currentColumn = columns.find((c) => c.id === replacement.ruedaId);
       if (!memberValues || !currentColumn) continue;
+      const isRuedaActive = currentColumn.status === 'active';
+      if (replacement.status !== 'active' && !isRuedaActive) continue;
 
-      const schedule = await this.memberReplacementsAccess.findScheduleByReplacement(replacement.id);
-      const buckets = this.distributeReplacementPayments(schedule, currentColumn, columns);
-      for (const [columnId, amount] of buckets) {
-        memberValues[columnId] = amount;
+      const { buckets, offsetPeriods } = await this.getIncomingRuedaCredit(replacement, currentColumn, columns);
+      if (replacement.status === 'active') {
+        for (const [columnId, amount] of buckets) memberValues[columnId] = amount;
+      }
+      if (isRuedaActive) {
+        const ownPayments = (await this.ruedasAccess.findMonthlyPaymentsByRueda(replacement.ruedaId))
+          .filter((p) => p.member_id === replacement.incomingMemberId && p.is_paid)
+          .filter((p) => !offsetPeriods.has(toPeriod(p.month, p.year)))
+          .reduce((sum, p) => sum + Number(p.contribution_amount_due), 0);
+        memberValues[currentColumn.id] = (buckets.get(currentColumn.id) ?? 0) + ownPayments;
       }
     }
 
+    const now = new Date();
+    const currentPeriod = toPeriod(now.getMonth() + 1, now.getFullYear());
     const rows: MemberContributionRowModel[] = sortedMembers.map((m) => {
       const values = valuesByMember.get(m.id)!;
       const total = Object.values(values).reduce((sum, v) => sum + v, 0);
-      return new MemberContributionRowModel(m.id, `${m.firstName} ${m.lastName}`, m.isActive, values, total);
+      // An exit can be registered in advance: the member still takes part until that month.
+      const isLeavingLater = !!m.leftMonth && !!m.leftYear && toPeriod(m.leftMonth, m.leftYear) > currentPeriod;
+      return new MemberContributionRowModel(m.id, `${m.firstName} ${m.lastName}`, m.isActive || isLeavingLater, values, total);
     });
 
     return new ContributionsMatrixModel(columns, rows);

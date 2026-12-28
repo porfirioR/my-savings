@@ -78,16 +78,23 @@ export interface CreateRuedaRequest {
   slots: { position: number; memberId: string; loanAmount?: number; previousLoanAmount?: number; }[];
 }
 
+export interface LoanInstallment {
+  installmentNumber: number;
+  month: number;
+  year: number;
+  amount: number;
+  /** pending: not paid yet but due up to the exit month. remaining: falls after it. */
+  status: 'paid' | 'pending' | 'remaining';
+}
+
 export interface RemainingLoanBalance {
   remainingBalance: number;
   installmentAmount: number;
   totalInstallments: number;
   paidInstallments: number;
+  pendingInstallments: number;
   remainingInstallments: number;
-  startMonth: number | null;
-  startYear: number | null;
-  paidThroughMonth: number | null;
-  paidThroughYear: number | null;
+  installments: LoanInstallment[];
 }
 
 export interface UpdateRuedaRequest {

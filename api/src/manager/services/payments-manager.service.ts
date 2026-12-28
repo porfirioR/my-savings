@@ -5,7 +5,7 @@ import { GeneratePaymentsRequest, MarkPaymentRequest, PaymentModel } from '../co
 import { CashBoxManager } from './cash-box-manager.service';
 import { ContributionsManager } from './contributions-manager.service';
 import { CreateCashMovementRequest } from '../contracts/cash-box';
-import { toReferenceUuid } from '../../utility/helpers';
+import { ruedaCollectionReferenceId, ruedaDisbursementReferenceId } from '../../utility/helpers';
 
 @Injectable()
 export class PaymentsManager {
@@ -38,14 +38,6 @@ export class PaymentsManager {
     };
   }
 
-  private collectionReferenceId(ruedaId: string, month: number, year: number): string {
-    return toReferenceUuid(`rueda:${ruedaId}:${month}/${year}`);
-  }
-
-  private disbursementReferenceId(ruedaId: string, month: number, year: number): string {
-    return toReferenceUuid(`disburse:${ruedaId}:${month}/${year}`);
-  }
-
   async findByRuedaAndMonth(
     ruedaId: string,
     month: number,
@@ -61,7 +53,8 @@ export class PaymentsManager {
     const existing = await this.paymentsAccess.countByRuedaAndMonth(req.ruedaId, req.month, req.year);
     if (existing.total > 0) throw new ConflictException('PAYMENTS_LIST_EXISTS');
 
-    const result = await this.paymentsAccess.generateMonthlyPayments(req);
+    const handovers = await this.ruedasAccess.findSlotHandovers(req.ruedaId);
+    const result = await this.paymentsAccess.generateMonthlyPayments(req, handovers);
     await this.ensureDisbursement(req.ruedaId, req.month, req.year);
     return result.map((m) => this.mapToModel(m));
   }
@@ -77,8 +70,8 @@ export class PaymentsManager {
 
     await this.paymentsAccess.deleteByRuedaAndMonth(ruedaId, month, year);
     await this.cashBoxManager.deleteByReferenceIds(rueda.groupId, [
-      this.disbursementReferenceId(ruedaId, month, year),
-      this.collectionReferenceId(ruedaId, month, year),
+      ruedaDisbursementReferenceId(ruedaId, month, year),
+      ruedaCollectionReferenceId(ruedaId, month, year),
     ]);
   }
 
@@ -139,7 +132,7 @@ export class PaymentsManager {
     const completion = await this.paymentsAccess.checkMonthCompletion(ruedaId, month, year);
 
     if (completion?.allPaid && completion.groupId && completion.totalCollected > 0) {
-      const referenceId = this.collectionReferenceId(ruedaId, month, year);
+      const referenceId = ruedaCollectionReferenceId(ruedaId, month, year);
       const already = await this.cashBoxManager.existsByReference(completion.groupId, referenceId);
       if (!already) {
         await this.cashBoxManager.createMovement(
@@ -181,7 +174,7 @@ export class PaymentsManager {
     if (completion?.groupId) {
       await this.cashBoxManager.deleteByReference(
         completion.groupId,
-        this.collectionReferenceId(ruedaId, month, year),
+        ruedaCollectionReferenceId(ruedaId, month, year),
       );
     }
 
@@ -198,7 +191,7 @@ export class PaymentsManager {
     const disbursement = await this.paymentsAccess.getDisbursementInfo(ruedaId, month, year);
     if (!disbursement) return;
 
-    const referenceId = this.disbursementReferenceId(ruedaId, month, year);
+    const referenceId = ruedaDisbursementReferenceId(ruedaId, month, year);
     const already = await this.cashBoxManager.existsByReference(disbursement.groupId, referenceId);
     if (already) return;
 
